@@ -13,6 +13,8 @@ public final class OrbitConsentViewController: UIViewController {
     private var draft: [String: Bool] = [:]
     private var firstTime = true
     private var visibilitySubscription: OrbitSubscription?
+    private var logoTried: URL?
+    private static let logos = NSCache<NSURL, UIImage>()
 
     deinit { visibilitySubscription?.cancel() }
     private var handlers: [Handler] = [] // target-action keeps iOS 13 support (UIAction is iOS 14+)
@@ -92,6 +94,12 @@ public final class OrbitConsentViewController: UIViewController {
         }
     }
 
+    // Layer border colours are static CGColors: rebuild so they follow light/dark changes.
+    public override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        if consent.canShowBanner, traitCollection.hasDifferentColorAppearance(comparedTo: previous) { render() }
+    }
+
     public override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         if !consent.canShowBanner { dismiss(animated: animated) }
@@ -130,14 +138,43 @@ public final class OrbitConsentViewController: UIViewController {
 
     /// Shield mark + organisation name + language menu, the summary, and the two links.
     private func header(_ cfg: NoticeConfig, _ lang: String, _ l: @escaping (String) -> String) -> [UIView] {
-        let mark = UIImageView(image: UIImage(systemName: "checkmark.shield", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)))
-        mark.contentMode = .center
-        mark.tintColor = .label
-        mark.backgroundColor = .tertiarySystemFill
-        mark.layer.cornerRadius = 10
-        mark.widthAnchor.constraint(equalToConstant: 34).isActive = true
-        mark.heightAnchor.constraint(equalToConstant: 34).isActive = true
-        let name = label(cfg.org.name, .headline)
+        let mark: UIImageView
+        if let u = cfg.logoURL, let logo = Self.logos.object(forKey: u as NSURL) {
+            mark = UIImageView(image: logo)
+            mark.contentMode = .scaleAspectFit
+            let k = min(28 / max(logo.size.height, 1), 120 / max(logo.size.width, 1))
+            mark.widthAnchor.constraint(equalToConstant: logo.size.width * k).isActive = true
+            mark.heightAnchor.constraint(equalToConstant: logo.size.height * k).isActive = true
+        } else {
+            mark = UIImageView(image: UIImage(systemName: "checkmark.shield", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)))
+            mark.contentMode = .center
+            mark.tintColor = cfg.brandRGB.map(Self.color) ?? .label
+            mark.backgroundColor = .tertiarySystemFill
+            mark.layer.cornerRadius = 10
+            mark.widthAnchor.constraint(equalToConstant: 34).isActive = true
+            mark.heightAnchor.constraint(equalToConstant: 34).isActive = true
+            if let u = cfg.logoURL, logoTried != u {
+                logoTried = u // once per screen: a failed logo keeps the shield
+                URLSession.shared.dataTask(with: u) { [weak self] data, _, _ in
+                    guard let data, let image = UIImage(data: data) else { return }
+                    DispatchQueue.main.async {
+                        Self.logos.setObject(image, forKey: u as NSURL)
+                        self?.render()
+                    }
+                }.resume()
+            }
+        }
+        let name: UIView
+        if consent.noticeUpdated {
+            let org = label(cfg.org.name, .footnote)
+            org.textColor = .secondaryLabel
+            let stack = UIStackView(arrangedSubviews: [org, label("Privacy notice updated", .headline)])
+            stack.axis = .vertical
+            stack.spacing = 2
+            name = stack
+        } else {
+            name = label(cfg.org.name, .headline)
+        }
         name.setContentHuggingPriority(.defaultLow - 1, for: .horizontal)
         let top = UIStackView(arrangedSubviews: [mark, name])
         top.spacing = 12
@@ -147,26 +184,39 @@ public final class OrbitConsentViewController: UIViewController {
             current.font = .systemFont(ofSize: current.font.pointSize, weight: .medium)
             let chevron = UIImageView(image: UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)))
             chevron.tintColor = .secondaryLabel
+            let insets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 10)
             var menu: UIControl?
-            menu = tappable([current, chevron], spacing: 6, UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 10)) { [weak self] in
-                guard let self, let menu else { return }
-                let sheet = UIAlertController(title: l("language"), message: nil, preferredStyle: .actionSheet)
-                for code in cfg.languages {
-                    sheet.addAction(UIAlertAction(title: NoticeConfig.languageNames[code] ?? code, style: .default) { [weak self] _ in
+            if #available(iOS 14.0, *) {
+                let b = UIButton(type: .custom)
+                b.menu = UIMenu(title: l("language"), children: cfg.languages.map { code in
+                    UIAction(title: NoticeConfig.languageNames[code] ?? code, state: code == lang ? .on : .off) { [weak self] _ in
                         self?.consent.language = code
                         self?.render()
-                    })
+                    }
+                })
+                b.showsMenuAsPrimaryAction = true
+                menu = tappable([current, chevron], spacing: 6, insets, control: b) {}
+            } else {
+                menu = tappable([current, chevron], spacing: 6, insets) { [weak self] in
+                    guard let self, let menu else { return }
+                    let sheet = UIAlertController(title: l("language"), message: nil, preferredStyle: .actionSheet)
+                    for code in cfg.languages {
+                        sheet.addAction(UIAlertAction(title: NoticeConfig.languageNames[code] ?? code, style: .default) { [weak self] _ in
+                            self?.consent.language = code
+                            self?.render()
+                        })
+                    }
+                    sheet.addAction(UIAlertAction(title: l("close"), style: .cancel))
+                    sheet.popoverPresentationController?.sourceView = menu
+                    sheet.popoverPresentationController?.sourceRect = menu.bounds
+                    self.present(sheet, animated: true)
                 }
-                sheet.addAction(UIAlertAction(title: l("close"), style: .cancel))
-                sheet.popoverPresentationController?.sourceView = menu
-                sheet.popoverPresentationController?.sourceRect = menu.bounds
-                self.present(sheet, animated: true)
             }
             if let menu {
                 menu.accessibilityLabel = l("language")
                 menu.accessibilityValue = current.text
                 menu.layer.borderWidth = 1
-                menu.layer.borderColor = UIColor.separator.cgColor
+                menu.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
                 menu.layer.cornerRadius = 8
                 menu.heightAnchor.constraint(equalToConstant: 32).isActive = true
                 menu.setContentHuggingPriority(.required, for: .horizontal)
@@ -174,7 +224,7 @@ public final class OrbitConsentViewController: UIViewController {
                 top.addArrangedSubview(menu)
             }
         }
-        let summary = label(cfg.summary(lang), .subheadline)
+        let summary = label(consent.noticeUpdated ? "Review the updated notice and choose what you allow.\n\n" + cfg.summary(lang) : cfg.summary(lang), .subheadline)
         summary.textColor = .secondaryLabel
         let links = UIStackView()
         links.spacing = 18
@@ -241,7 +291,7 @@ public final class OrbitConsentViewController: UIViewController {
             expand.accessibilityLabel = p.title(lang)
             let sw = UISwitch()
             sw.isOn = draft[p.code] ?? false
-            sw.onTintColor = PrimaryButton.accent
+            sw.onTintColor = Self.color(cfg.accentRGB(dark: traitCollection.userInterfaceStyle == .dark))
             sw.accessibilityLabel = p.title(lang)
             sw.setContentHuggingPriority(.required, for: .horizontal)
             on(sw, .valueChanged) { [weak self, weak sw] in self?.draft[p.code] = sw?.isOn ?? false }
@@ -293,8 +343,7 @@ public final class OrbitConsentViewController: UIViewController {
     }
 
     /// A row of views that acts as one button (UIButton cannot lay out a label and a chevron this freely on iOS 13).
-    private func tappable(_ views: [UIView], spacing: CGFloat, _ insets: UIEdgeInsets, _ action: @escaping () -> Void) -> UIControl {
-        let c = UIControl()
+    private func tappable(_ views: [UIView], spacing: CGFloat, _ insets: UIEdgeInsets, control c: UIControl = UIControl(), _ action: @escaping () -> Void) -> UIControl {
         let s = UIStackView(arrangedSubviews: views)
         s.spacing = spacing
         s.alignment = .center
@@ -344,31 +393,44 @@ public final class OrbitConsentViewController: UIViewController {
     }
 
     private func button(_ title: String, _ action: @escaping () -> Void) -> UIButton {
-        let b = PrimaryButton()
+        let cfg = consent.config
+        let dark = traitCollection.userInterfaceStyle == .dark
+        let fill = cfg?.accentRGB(dark: dark) ?? [0x1f / 255.0, 0x29 / 255.0, 0x37 / 255.0]
+        // A brand colour may sit close to the dark background: outline it so the button edge stays visible.
+        let border = dark && cfg?.brandRGB != nil ? UIColor(white: 1, alpha: 0.45) : UIColor(white: 0, alpha: 0.28)
+        let b = PrimaryButton(fill: Self.color(fill), border: border)
         b.setTitle(title, for: .normal)
-        b.setTitleColor(.white, for: .normal)
+        b.setTitleColor(NoticeConfig.darkText(on: fill) ? UIColor(white: 17 / 255.0, alpha: 1) : .white, for: .normal)
         b.titleLabel?.font = .systemFont(ofSize: UIFont.preferredFont(forTextStyle: .subheadline).pointSize, weight: .semibold)
+        b.titleLabel?.numberOfLines = 2
+        b.titleLabel?.textAlignment = .center
+        b.titleLabel?.lineBreakMode = .byTruncatingTail
         b.titleLabel?.adjustsFontSizeToFitWidth = true
-        b.titleLabel?.minimumScaleFactor = 0.7
-        b.contentEdgeInsets = UIEdgeInsets(top: 8, left: 6, bottom: 8, right: 6)
-        b.heightAnchor.constraint(greaterThanOrEqualToConstant: 38).isActive = true
+        b.titleLabel?.minimumScaleFactor = 0.85
+        b.contentEdgeInsets = UIEdgeInsets(top: 4, left: 6, bottom: 4, right: 6)
+        b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         on(b, .touchUpInside, action)
         return b
     }
+
+    private static func color(_ rgb: [Double]) -> UIColor { UIColor(red: CGFloat(rgb[0]), green: CGFloat(rgb[1]), blue: CGFloat(rgb[2]), alpha: 1) }
 }
 
 /// Accent fill with a light top-to-bottom sheen, a thin darker border and a soft shadow; slightly darker when pressed.
 private final class PrimaryButton: UIButton {
-    static let accent = UIColor(red: 0x1f / 255.0, green: 0x29 / 255.0, blue: 0x37 / 255.0, alpha: 1)
-    static let pressed = UIColor(red: 0x18 / 255.0, green: 0x20 / 255.0, blue: 0x2b / 255.0, alpha: 1)
+    private let fill: UIColor, pressed: UIColor
     private let sheen = CAGradientLayer()
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundColor = Self.accent
+    init(fill: UIColor, border: UIColor) {
+        self.fill = fill
+        var h: CGFloat = 0, s: CGFloat = 0, v: CGFloat = 0
+        fill.getHue(&h, saturation: &s, brightness: &v, alpha: nil)
+        pressed = UIColor(hue: h, saturation: s, brightness: v * 0.92, alpha: 1)
+        super.init(frame: .zero)
+        backgroundColor = fill
         layer.cornerRadius = 9
         layer.borderWidth = 1
-        layer.borderColor = UIColor(white: 0, alpha: 0.28).cgColor
+        layer.borderColor = border.cgColor
         layer.shadowColor = UIColor(red: 16 / 255.0, green: 24 / 255.0, blue: 40 / 255.0, alpha: 1).cgColor
         layer.shadowOpacity = 0.18
         layer.shadowRadius = 3
@@ -387,6 +449,6 @@ private final class PrimaryButton: UIButton {
         layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: 9).cgPath
     }
 
-    override var isHighlighted: Bool { didSet { backgroundColor = isHighlighted ? Self.pressed : Self.accent } }
+    override var isHighlighted: Bool { didSet { backgroundColor = isHighlighted ? pressed : fill } }
 }
 #endif

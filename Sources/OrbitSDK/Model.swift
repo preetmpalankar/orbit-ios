@@ -38,7 +38,8 @@ public struct NoticeConfig: Codable, Sendable {
     public let notice: Notice
     public let languages: [String]
     public let ui: [String: [String: String]]?
-    public struct Banner: Codable, Sendable { public let afterLogin: Bool? }
+    /// Every field optional: older servers send only `afterLogin`, or no banner at all.
+    public struct Banner: Codable, Sendable { public let afterLogin: Bool?; public let color: String?; public let logoUrl: String? }
     public let banner: Banner?
     public let purposes: [Purpose]
 
@@ -47,6 +48,23 @@ public struct NoticeConfig: Codable, Sendable {
     public func label(_ lang: String, _ key: String) -> String { ui?[lang]?[key] ?? ui?["en"]?[key] ?? NoticeConfig.en[key] ?? key }
     public var noticeURL: URL? { NoticeConfig.safe(notice.url) }
     public var privacyCentreURL: URL? { NoticeConfig.safe(org.privacyCentreUrl) }
+
+    /// The organisation logo, only over https (as the web SDK).
+    public var logoURL: URL? { NoticeConfig.safe(banner?.logoUrl).flatMap { $0.scheme?.lowercased() == "https" ? $0 : nil } }
+    /// banner.color as 0...1 RGB when it is a valid #rrggbb, else nil.
+    var brandRGB: [Double]? {
+        guard let s = banner?.color, s.range(of: "^#[0-9a-fA-F]{6}$", options: .regularExpression) != nil, let n = Int(s.dropFirst(), radix: 16) else { return nil }
+        return [n >> 16, n >> 8 & 0xff, n & 0xff].map { Double($0) / 255 }
+    }
+    /// Button fill: the brand colour, else #1F2937, or #E5E7EB in dark mode so the buttons keep WCAG AA contrast.
+    func accentRGB(dark: Bool) -> [Double] {
+        brandRGB ?? (dark ? [0xe5, 0xe7, 0xeb] : [0x1f, 0x29, 0x37]).map { Double($0) / 255 }
+    }
+    /// textOn() from the web SDK: true when the fill needs near-black (#111111) text instead of white.
+    static func darkText(on rgb: [Double]) -> Bool {
+        let c = rgb.map { $0 <= 0.03928 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
+        return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] > 0.179
+    }
 
     static func safe(_ s: String?) -> URL? {
         guard let s, let u = URL(string: s), ["https", "http"].contains(u.scheme?.lowercased() ?? "") else { return nil }

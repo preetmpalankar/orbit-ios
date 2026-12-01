@@ -103,6 +103,8 @@ public final class OrbitConsent: @unchecked Sendable {
         return config.banner?.afterLogin != true || !principalId.hasPrefix("anon_")
     }
     public var needsConsent: Bool { canShowBanner && current() == nil }
+    /// A choice exists but for an older notice version: the banner says "Privacy notice updated" (as the web SDK).
+    var noticeUpdated: Bool { sync { stored.flatMap { s in config.map { s.v < $0.notice.version } } ?? false } }
 
     /// Language of the notice: the one the person picked, else the device language if offered, else the first.
     public var language: String {

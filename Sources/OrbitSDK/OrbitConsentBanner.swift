@@ -23,6 +23,7 @@ public struct OrbitConsentBanner: View {
     @State private var lang = Orbit.consent.language
     @State private var showEssential = false
     @State private var opened: Set<String> = []
+    @Environment(\.colorScheme) private var scheme
     private let forceOpen: Bool
     private let onClose: () -> Void
 
@@ -78,13 +79,27 @@ public struct OrbitConsentBanner: View {
 
     private func header(_ cfg: NoticeConfig, _ l: @escaping (String) -> String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
+            let updated = Orbit.consent.noticeUpdated
             HStack(spacing: 12) {
-                Image(systemName: "checkmark.shield")
-                    .font(.system(size: 17, weight: .medium))
-                    .frame(width: 34, height: 34)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.08)))
-                    .accessibilityHidden(true)
-                Text(cfg.org.name).font(.headline)
+                Group {
+                    if let u = cfg.logoURL {
+                        // URLSession.shared's URLCache keeps the logo in memory between renders.
+                        AsyncImage(url: u) { phase in
+                            if let image = phase.image { image.resizable().scaledToFit().frame(maxWidth: 120, maxHeight: 28) } else { shield(cfg) }
+                        }
+                    } else {
+                        shield(cfg)
+                    }
+                }
+                .accessibilityHidden(true)
+                if updated {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(cfg.org.name).font(.footnote).foregroundColor(.secondary)
+                        Text("Privacy notice updated").font(.headline)
+                    }
+                } else {
+                    Text(cfg.org.name).font(.headline)
+                }
                 Spacer(minLength: 0)
                 if cfg.languages.count > 1 {
                     Menu {
@@ -104,12 +119,20 @@ public struct OrbitConsentBanner: View {
                     .accessibilityLabel(l("language"))
                 }
             }
-            Text(cfg.summary(lang)).font(.subheadline).foregroundColor(.secondary)
+            Text(updated ? "Review the updated notice and choose what you allow.\n\n" + cfg.summary(lang) : cfg.summary(lang)).font(.subheadline).foregroundColor(.secondary)
             HStack(spacing: 18) {
                 if let u = cfg.noticeURL { Link(destination: u) { underlined(l("readNotice")) } }
                 if let u = cfg.privacyCentreURL { Link(destination: u) { underlined(l("privacyCentre")) } }
             }
         }
+    }
+
+    private func shield(_ cfg: NoticeConfig) -> some View {
+        Image(systemName: "checkmark.shield")
+            .font(.system(size: 17, weight: .medium))
+            .foregroundColor(cfg.brandRGB.map(Self.color) ?? .primary)
+            .frame(width: 34, height: 34)
+            .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.08)))
     }
 
     private func underlined(_ s: String) -> some View {
@@ -168,7 +191,7 @@ public struct OrbitConsentBanner: View {
                         .buttonStyle(.plain)
                         Toggle(p.title(lang), isOn: Binding(get: { draft[p.code] ?? false }, set: { draft[p.code] = $0 }))
                             .labelsHidden()
-                            .tint(Self.accent)
+                            .tint(Self.color(cfg.accentRGB(dark: scheme == .dark)))
                     }
                     .padding(.trailing, 12)
                     if open {
@@ -184,7 +207,7 @@ public struct OrbitConsentBanner: View {
     /// The three equal buttons in one row, the Close link for a re-opened notice, and the Powered by line.
     private func footer<B: View>(_ first: Bool, _ l: (String) -> String, @ViewBuilder _ buttons: () -> B) -> some View {
         VStack(spacing: 10) {
-            HStack(spacing: 6) { buttons() }
+            HStack(spacing: 6) { buttons() }.fixedSize(horizontal: false, vertical: true) // equal heights when a label wraps
             if !first {
                 Button { choose = false; onClose() } label: { Text(l("close")).font(.footnote).underline().foregroundColor(.secondary) }
                     .buttonStyle(.plain)
@@ -199,30 +222,38 @@ public struct OrbitConsentBanner: View {
     private func done(_ action: () -> Void) { action(); choose = false; onClose() }
 
     private func equal(_ title: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) { Text(title) }.buttonStyle(PrimaryStyle())
+        let cfg = Orbit.consent.config
+        let dark = scheme == .dark
+        let fill = cfg?.accentRGB(dark: dark) ?? [0x1f / 255.0, 0x29 / 255.0, 0x37 / 255.0]
+        // A brand colour may sit close to the dark background: outline it so the button edge stays visible.
+        let border = dark && cfg?.brandRGB != nil ? Color.white.opacity(0.45) : Color.black.opacity(0.28)
+        return Button(action: action) { Text(title) }
+            .buttonStyle(PrimaryStyle(fill: Self.color(fill), text: NoticeConfig.darkText(on: fill) ? Self.color([17 / 255.0, 17 / 255.0, 17 / 255.0]) : .white, border: border))
     }
 
-    static let accent = Color(red: 0x1f / 255.0, green: 0x29 / 255.0, blue: 0x37 / 255.0)
+    static func color(_ rgb: [Double]) -> Color { Color(red: rgb[0], green: rgb[1], blue: rgb[2]) }
 }
 
 /// Accent fill with a light top-to-bottom sheen, a thin darker border and a soft shadow; slightly darker when pressed.
 @available(iOS 15.0, macOS 12.0, *)
 private struct PrimaryStyle: ButtonStyle {
+    let fill: Color, text: Color, border: Color
     func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: 9)
         return configuration.label
             .font(.subheadline.weight(.semibold))
-            .foregroundColor(.white)
-            .lineLimit(1)
-            .minimumScaleFactor(0.7)
+            .foregroundColor(text)
+            .lineLimit(2)
+            .multilineTextAlignment(.center)
+            .minimumScaleFactor(0.85)
             .padding(.horizontal, 6)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, minHeight: 38)
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, minHeight: 44, maxHeight: .infinity)
             .background(
                 shape.fill(LinearGradient(colors: [.white.opacity(0.13), .white.opacity(0)], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.55)))
-                    .background(shape.fill(OrbitConsentBanner.accent))
+                    .background(shape.fill(fill))
             )
-            .overlay(shape.stroke(Color.black.opacity(0.28), lineWidth: 1))
+            .overlay(shape.stroke(border, lineWidth: 1))
             .brightness(configuration.isPressed ? -0.04 : 0)
             .shadow(color: Color(red: 16 / 255.0, green: 24 / 255.0, blue: 40 / 255.0).opacity(0.18), radius: 3, x: 0, y: 2)
             .contentShape(shape)

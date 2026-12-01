@@ -190,10 +190,13 @@ func configJSON(_ v: Int, afterLogin: Bool = false) -> String { """
         t.version = 2
         let c = make(store, t)
         #expect(!c.isGranted("analytics")) // relaunch requires a config refresh
+        #expect(!c.noticeUpdated) // cached v1 config: the v1 choice is current
         await c.load()
         #expect(c.needsConsent)
+        #expect(c.noticeUpdated)
         #expect(!(c.isGranted("analytics")))
         c.acceptAll()
+        #expect(!c.noticeUpdated)
         try await wait { t.posts.last.map { $0.1["noticeVersion"] as? Int == 2 } ?? false }
     }
 
@@ -274,5 +277,26 @@ func configJSON(_ v: Int, afterLogin: Bool = false) -> String { """
         #expect(Orbit.isTLS(URL(string: "https://apidpdp-orbit.juricloud.co")))
         #expect(Orbit.isTLS(URL(string: "http://localhost:3000")))
         #expect(!(Orbit.isTLS(URL(string: "http://api.example.com"))))
+    }
+
+    @Test func bannerBrandAndLogoAreOptional() throws {
+        let decode = { (banner: String) in try JSONDecoder().decode(NoticeConfig.self, from: Data(configJSON(1).replacingOccurrences(of: #""banner":{"afterLogin":false}"#, with: banner).utf8)) }
+        let old = try decode(#""banner":{"afterLogin":false}"#)
+        #expect(old.brandRGB == nil && old.logoURL == nil)
+        #expect(old.accentRGB(dark: false) == [0x1f, 0x29, 0x37].map { Double($0) / 255 })
+        #expect(old.accentRGB(dark: true) == [0xe5, 0xe7, 0xeb].map { Double($0) / 255 })
+        #expect(try decode(#""banner":null"#).banner == nil)
+        #expect(try decode(#""banner":{"color":null,"logoUrl":null}"#).logoURL == nil)
+        let brand = try decode(##""banner":{"color":"#FFCC00","position":"corner","logoUrl":"https://cdn.example/logo.png","showButton":true}"##)
+        #expect(brand.brandRGB == [1, 0.8, 0])
+        #expect(brand.accentRGB(dark: true) == [1, 0.8, 0])
+        #expect(brand.logoURL?.absoluteString == "https://cdn.example/logo.png")
+        #expect(try decode(#""banner":{"color":"red","logoUrl":"http://cdn.example/logo.png"}"#).brandRGB == nil)
+        #expect(try decode(#""banner":{"logoUrl":"http://cdn.example/logo.png"}"#).logoURL == nil) // https only
+        // textOn(): near-black on light fills, white on dark ones.
+        #expect(NoticeConfig.darkText(on: [1, 0.8, 0]))
+        #expect(NoticeConfig.darkText(on: [0xe5, 0xe7, 0xeb].map { Double($0) / 255 }))
+        #expect(!NoticeConfig.darkText(on: [0x1f, 0x29, 0x37].map { Double($0) / 255 }))
+        #expect(!NoticeConfig.darkText(on: [0x25 / 255.0, 0x63 / 255.0, 0xeb / 255.0]))
     }
 }
