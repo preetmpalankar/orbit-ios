@@ -1,12 +1,15 @@
 #if canImport(UIKit) && !os(watchOS)
 import UIKit
 
-/// The consent notice as a UIKit screen (iOS 13+). Accept all, Reject all and Choose purposes share one style; purpose
+/// The consent notice as a UIKit screen (iOS 13+). Accept all, Reject all and Customise share one style; purpose
 /// switches start off unless already granted. A first-time notice cannot be swiped away (no implied consent).
 public final class OrbitConsentViewController: UIViewController {
     private let consent = Orbit.consent
-    private let stack = UIStackView()
+    private let head = UIStackView(), stack = UIStackView(), foot = UIStackView(), container = UIStackView()
+    private let topLine = UIView(), bottomLine = UIView()
     private var choose = false
+    private var showEssential = false
+    private var opened: Set<String> = []
     private var draft: [String: Bool] = [:]
     private var firstTime = true
     private var visibilitySubscription: OrbitSubscription?
@@ -47,19 +50,31 @@ public final class OrbitConsentViewController: UIViewController {
         firstTime = consent.needsConsent
         isModalInPresentation = firstTime
         draft = Dictionary(uniqueKeysWithValues: (consent.config?.optional ?? []).map { ($0.code, consent.isGranted($0.code)) })
+        // Customise keeps the header and buttons fixed (head, foot) and scrolls only the list; the first screen scrolls whole.
         let scroll = UIScrollView()
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        stack.axis = .vertical
-        stack.spacing = 12
+        scroll.setContentHuggingPriority(UILayoutPriority(1), for: .vertical)
+        scroll.setContentCompressionResistancePriority(UILayoutPriority(1), for: .vertical)
+        for s in [head, stack, foot] { s.axis = .vertical; s.spacing = 12 }
+        for s in [head, foot] {
+            s.isLayoutMarginsRelativeArrangement = true
+            s.layoutMargins = UIEdgeInsets(top: 16, left: 20, bottom: 12, right: 20)
+        }
         stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(scroll)
         scroll.addSubview(stack)
+        container.axis = .vertical
+        [head, topLine, scroll, bottomLine, foot].forEach(container.addArrangedSubview)
+        for line in [topLine, bottomLine] {
+            line.backgroundColor = .separator
+            line.heightAnchor.constraint(equalToConstant: 1 / UIScreen.main.scale).isActive = true
+        }
+        container.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(container)
         let g = scroll.contentLayoutGuide
         NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            container.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            container.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            container.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            container.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             stack.topAnchor.constraint(equalTo: g.topAnchor, constant: 20),
             stack.bottomAnchor.constraint(equalTo: g.bottomAnchor, constant: -20),
             stack.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 20),
@@ -71,7 +86,7 @@ public final class OrbitConsentViewController: UIViewController {
             guard !snapshot.canShowBanner else { return }
             DispatchQueue.main.async {
                 guard let self, !self.consent.canShowBanner else { return }
-                self.stack.isHidden = true
+                self.container.isHidden = true
                 self.dismiss(animated: true)
             }
         }
@@ -83,58 +98,168 @@ public final class OrbitConsentViewController: UIViewController {
     }
 
     private func render() {
-        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for s in [head, stack, foot] { s.arrangedSubviews.forEach { $0.removeFromSuperview() } }
         handlers = []
         guard let cfg = consent.config else { return }
         let lang = consent.language
         let l = { (k: String) in cfg.label(lang, k) }
         view.semanticContentAttribute = lang == "ur" ? .forceRightToLeft : .forceLeftToRight
+        [head, topLine, bottomLine, foot].forEach { $0.isHidden = !choose }
+        stack.spacing = choose ? 4 : 12
+        let top = choose ? head : stack
+        let bottom = choose ? foot : stack
 
-        stack.addArrangedSubview(label(cfg.org.name, .headline))
-        if cfg.languages.count > 1 {
-            let seg = UISegmentedControl(items: cfg.languages.map { NoticeConfig.languageNames[$0] ?? $0 })
-            seg.selectedSegmentIndex = cfg.languages.firstIndex(of: lang) ?? 0
-            seg.accessibilityLabel = l("language")
-            on(seg, .valueChanged) { [weak self, weak seg] in
-                guard let self, let i = seg?.selectedSegmentIndex, i >= 0 else { return }
-                self.consent.language = cfg.languages[i]
-                self.render()
-            }
-            stack.addArrangedSubview(seg)
+        header(cfg, lang, l).forEach(top.addArrangedSubview)
+        // Same style and size for all three: rejecting is exactly as easy as accepting.
+        let accept = button(l("acceptAll")) { [weak self] in self?.finish { c, _ in c.acceptAll() } }
+        let reject = button(l("rejectAll")) { [weak self] in self?.finish { c, _ in c.rejectAll() } }
+        if choose {
+            purposes(cfg, lang, l).forEach(stack.addArrangedSubview)
+            bottom.addArrangedSubview(row([button(l("save")) { [weak self] in self?.finish { $0.record($1) } }, accept, reject]))
+        } else {
+            bottom.addArrangedSubview(row([accept, reject, button(l("choose")) { [weak self] in self?.choose = true; self?.render() }]))
         }
-        stack.addArrangedSubview(label(cfg.summary(lang), .body))
+        if !firstTime {
+            bottom.addArrangedSubview(link(underlined(l("close"), .footnote, .secondaryLabel)) { [weak self] in self?.dismiss(animated: true) })
+        }
+        let caption = UIFont.preferredFont(forTextStyle: .caption2)
+        let pw = NSMutableAttributedString(string: "Powered by ", attributes: [.font: caption, .foregroundColor: UIColor.secondaryLabel])
+        pw.append(NSAttributedString(string: "JuriCloud", attributes: [.font: UIFont.systemFont(ofSize: caption.pointSize, weight: .semibold), .foregroundColor: UIColor.secondaryLabel]))
+        bottom.addArrangedSubview(link(pw) { UIApplication.shared.open(URL(string: "https://prism.juricloud.co")!) })
+    }
+
+    /// Shield mark + organisation name + language menu, the summary, and the two links.
+    private func header(_ cfg: NoticeConfig, _ lang: String, _ l: @escaping (String) -> String) -> [UIView] {
+        let mark = UIImageView(image: UIImage(systemName: "checkmark.shield", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)))
+        mark.contentMode = .center
+        mark.tintColor = .label
+        mark.backgroundColor = .tertiarySystemFill
+        mark.layer.cornerRadius = 10
+        mark.widthAnchor.constraint(equalToConstant: 34).isActive = true
+        mark.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        let name = label(cfg.org.name, .headline)
+        name.setContentHuggingPriority(.defaultLow - 1, for: .horizontal)
+        let top = UIStackView(arrangedSubviews: [mark, name])
+        top.spacing = 12
+        top.alignment = .center
+        if cfg.languages.count > 1 {
+            let current = label(NoticeConfig.languageNames[lang] ?? lang, .footnote)
+            current.font = .systemFont(ofSize: current.font.pointSize, weight: .medium)
+            let chevron = UIImageView(image: UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)))
+            chevron.tintColor = .secondaryLabel
+            var menu: UIControl?
+            menu = tappable([current, chevron], spacing: 6, UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 10)) { [weak self] in
+                guard let self, let menu else { return }
+                let sheet = UIAlertController(title: l("language"), message: nil, preferredStyle: .actionSheet)
+                for code in cfg.languages {
+                    sheet.addAction(UIAlertAction(title: NoticeConfig.languageNames[code] ?? code, style: .default) { [weak self] _ in
+                        self?.consent.language = code
+                        self?.render()
+                    })
+                }
+                sheet.addAction(UIAlertAction(title: l("close"), style: .cancel))
+                sheet.popoverPresentationController?.sourceView = menu
+                sheet.popoverPresentationController?.sourceRect = menu.bounds
+                self.present(sheet, animated: true)
+            }
+            if let menu {
+                menu.accessibilityLabel = l("language")
+                menu.accessibilityValue = current.text
+                menu.layer.borderWidth = 1
+                menu.layer.borderColor = UIColor.separator.cgColor
+                menu.layer.cornerRadius = 8
+                menu.heightAnchor.constraint(equalToConstant: 32).isActive = true
+                menu.setContentHuggingPriority(.required, for: .horizontal)
+                menu.setContentCompressionResistancePriority(.required, for: .horizontal)
+                top.addArrangedSubview(menu)
+            }
+        }
+        let summary = label(cfg.summary(lang), .subheadline)
+        summary.textColor = .secondaryLabel
+        let links = UIStackView()
+        links.spacing = 18
         for (title, url) in [(l("readNotice"), cfg.noticeURL), (l("privacyCentre"), cfg.privacyCentreURL)] {
             guard let url else { continue }
-            let b = UIButton(type: .system)
-            b.setTitle(title, for: .normal)
+            let b = link(underlined(title, .footnote, .label)) { UIApplication.shared.open(url) }
             b.contentHorizontalAlignment = .leading
-            on(b, .touchUpInside) { UIApplication.shared.open(url) }
-            stack.addArrangedSubview(b)
+            b.setContentHuggingPriority(.required, for: .horizontal)
+            links.addArrangedSubview(b)
         }
-        if choose {
-            for p in cfg.purposes {
-                let row = UIStackView()
-                row.spacing = 8
-                row.addArrangedSubview(label(p.title(lang), .subheadline))
-                if p.essential {
-                    row.addArrangedSubview(label(l("alwaysOn"), .footnote))
-                } else {
-                    let sw = UISwitch()
-                    sw.isOn = draft[p.code] ?? false
-                    sw.accessibilityLabel = p.title(lang)
-                    on(sw, .valueChanged) { [weak self, weak sw] in self?.draft[p.code] = sw?.isOn ?? false }
-                    row.addArrangedSubview(sw)
-                }
-                stack.addArrangedSubview(row)
-                stack.addArrangedSubview(label(p.description(lang), .footnote))
+        links.addArrangedSubview(UIView())
+        return [top, summary, links]
+    }
+
+    /// Essential purposes in one collapsed "Always on" group; optional ones as compact rows with a switch.
+    private func purposes(_ cfg: NoticeConfig, _ lang: String, _ l: @escaping (String) -> String) -> [UIView] {
+        var out: [UIView] = []
+        let essential = cfg.purposes.filter { $0.essential }
+        if !essential.isEmpty {
+            let always = label(l("alwaysOn"), .footnote)
+            always.font = .systemFont(ofSize: always.font.pointSize, weight: .semibold)
+            always.textColor = .secondaryLabel
+            let count = label(String(essential.count), .caption2)
+            count.font = .systemFont(ofSize: count.font.pointSize, weight: .semibold)
+            count.textColor = .secondaryLabel
+            count.textAlignment = .center
+            count.backgroundColor = .systemBackground
+            count.layer.cornerRadius = 9
+            count.clipsToBounds = true
+            count.heightAnchor.constraint(equalToConstant: 18).isActive = true
+            count.widthAnchor.constraint(greaterThanOrEqualToConstant: 24).isActive = true
+            let chevron = UIImageView(image: UIImage(systemName: showEssential ? "chevron.up" : "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)))
+            chevron.tintColor = .secondaryLabel
+            let toggle = tappable([always, count, UIView(), chevron], spacing: 8, UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)) { [weak self] in
+                self?.showEssential.toggle()
+                self?.render()
             }
-            stack.addArrangedSubview(button(l("save")) { [weak self] in self?.finish { $0.record($1) } })
+            toggle.accessibilityLabel = "\(l("alwaysOn")) \(essential.count)"
+            let group = UIStackView(arrangedSubviews: [toggle])
+            group.axis = .vertical
+            if showEssential {
+                for p in essential {
+                    let title = label(p.title(lang), .subheadline)
+                    title.font = .systemFont(ofSize: title.font.pointSize, weight: .semibold)
+                    let d = label(p.description(lang), .footnote)
+                    d.textColor = .secondaryLabel
+                    group.addArrangedSubview(padded([title, d], UIEdgeInsets(top: 6, left: 12, bottom: 8, right: 12)))
+                }
+            }
+            out.append(box(group, filled: true))
         }
-        // Same style and size for all three: rejecting is exactly as easy as accepting.
-        stack.addArrangedSubview(button(l("acceptAll")) { [weak self] in self?.finish { c, _ in c.acceptAll() } })
-        stack.addArrangedSubview(button(l("rejectAll")) { [weak self] in self?.finish { c, _ in c.rejectAll() } })
-        if !choose { stack.addArrangedSubview(button(l("choose")) { [weak self] in self?.choose = true; self?.render() }) }
-        if !firstTime { stack.addArrangedSubview(button(l("close")) { [weak self] in self?.dismiss(animated: true) }) }
+        for p in cfg.optional {
+            let open = opened.contains(p.code)
+            let chevron = UIImageView(image: UIImage(systemName: open ? "chevron.down" : "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))?.imageFlippedForRightToLeftLayoutDirection())
+            chevron.tintColor = .secondaryLabel
+            chevron.setContentHuggingPriority(.required, for: .horizontal)
+            let title = label(p.title(lang), .subheadline)
+            title.font = .systemFont(ofSize: title.font.pointSize, weight: .medium)
+            let expand = tappable([chevron, title], spacing: 10, UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 0)) { [weak self] in
+                guard let self else { return }
+                if open { self.opened.remove(p.code) } else { self.opened.insert(p.code) }
+                self.render()
+            }
+            expand.accessibilityLabel = p.title(lang)
+            let sw = UISwitch()
+            sw.isOn = draft[p.code] ?? false
+            sw.onTintColor = PrimaryButton.accent
+            sw.accessibilityLabel = p.title(lang)
+            sw.setContentHuggingPriority(.required, for: .horizontal)
+            on(sw, .valueChanged) { [weak self, weak sw] in self?.draft[p.code] = sw?.isOn ?? false }
+            let line = UIStackView(arrangedSubviews: [expand, sw])
+            line.spacing = 12
+            line.alignment = .center
+            line.isLayoutMarginsRelativeArrangement = true
+            line.layoutMargins = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 12)
+            let row = UIStackView(arrangedSubviews: [line])
+            row.axis = .vertical
+            if open {
+                let d = label(p.description(lang), .footnote)
+                d.textColor = .secondaryLabel
+                row.addArrangedSubview(padded([d], UIEdgeInsets(top: 0, left: 33, bottom: 10, right: 12)))
+            }
+            out.append(box(row, filled: open))
+        }
+        return out
     }
 
     private func finish(_ action: (OrbitConsent, [String: Bool]) -> Bool) {
@@ -151,16 +276,117 @@ public final class OrbitConsentViewController: UIViewController {
         return v
     }
 
-    private func button(_ title: String, _ action: @escaping () -> Void) -> UIButton {
+    private func underlined(_ text: String, _ style: UIFont.TextStyle, _ color: UIColor) -> NSAttributedString {
+        let font = UIFont.preferredFont(forTextStyle: style)
+        return NSAttributedString(string: text, attributes: [
+            .font: UIFont.systemFont(ofSize: font.pointSize, weight: .medium), .foregroundColor: color,
+            .underlineStyle: NSUnderlineStyle.single.rawValue, .underlineColor: color.withAlphaComponent(0.45),
+        ])
+    }
+
+    private func link(_ title: NSAttributedString, _ action: @escaping () -> Void) -> UIButton {
         let b = UIButton(type: .system)
-        b.setTitle(title, for: .normal)
-        b.titleLabel?.font = .preferredFont(forTextStyle: .body)
-        b.layer.borderWidth = 1
-        b.layer.borderColor = UIColor.systemBlue.cgColor
-        b.layer.cornerRadius = 8
-        b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        b.setAttributedTitle(title, for: .normal)
+        b.titleLabel?.numberOfLines = 0
         on(b, .touchUpInside, action)
         return b
     }
+
+    /// A row of views that acts as one button (UIButton cannot lay out a label and a chevron this freely on iOS 13).
+    private func tappable(_ views: [UIView], spacing: CGFloat, _ insets: UIEdgeInsets, _ action: @escaping () -> Void) -> UIControl {
+        let c = UIControl()
+        let s = UIStackView(arrangedSubviews: views)
+        s.spacing = spacing
+        s.alignment = .center
+        s.isUserInteractionEnabled = false
+        c.layoutMargins = insets
+        s.translatesAutoresizingMaskIntoConstraints = false
+        c.addSubview(s)
+        let m = c.layoutMarginsGuide
+        NSLayoutConstraint.activate([
+            s.topAnchor.constraint(equalTo: m.topAnchor), s.bottomAnchor.constraint(equalTo: m.bottomAnchor),
+            s.leadingAnchor.constraint(equalTo: m.leadingAnchor), s.trailingAnchor.constraint(equalTo: m.trailingAnchor),
+        ])
+        c.isAccessibilityElement = true
+        c.accessibilityTraits = .button
+        on(c, .touchUpInside, action)
+        return c
+    }
+
+    private func padded(_ views: [UIView], _ insets: UIEdgeInsets) -> UIStackView {
+        let s = UIStackView(arrangedSubviews: views)
+        s.axis = .vertical
+        s.spacing = 2
+        s.isLayoutMarginsRelativeArrangement = true
+        s.layoutMargins = insets
+        return s
+    }
+
+    /// UIStackView draws no background before iOS 14, so tinted rows sit in a plain view.
+    private func box(_ content: UIView, filled: Bool) -> UIView {
+        let v = UIView()
+        v.backgroundColor = filled ? .tertiarySystemFill : .clear
+        v.layer.cornerRadius = 10
+        content.translatesAutoresizingMaskIntoConstraints = false
+        v.addSubview(content)
+        NSLayoutConstraint.activate([
+            content.topAnchor.constraint(equalTo: v.topAnchor), content.bottomAnchor.constraint(equalTo: v.bottomAnchor),
+            content.leadingAnchor.constraint(equalTo: v.leadingAnchor), content.trailingAnchor.constraint(equalTo: v.trailingAnchor),
+        ])
+        return v
+    }
+
+    private func row(_ buttons: [UIButton]) -> UIStackView {
+        let s = UIStackView(arrangedSubviews: buttons)
+        s.distribution = .fillEqually
+        s.spacing = 6
+        return s
+    }
+
+    private func button(_ title: String, _ action: @escaping () -> Void) -> UIButton {
+        let b = PrimaryButton()
+        b.setTitle(title, for: .normal)
+        b.setTitleColor(.white, for: .normal)
+        b.titleLabel?.font = .systemFont(ofSize: UIFont.preferredFont(forTextStyle: .subheadline).pointSize, weight: .semibold)
+        b.titleLabel?.adjustsFontSizeToFitWidth = true
+        b.titleLabel?.minimumScaleFactor = 0.7
+        b.contentEdgeInsets = UIEdgeInsets(top: 8, left: 6, bottom: 8, right: 6)
+        b.heightAnchor.constraint(greaterThanOrEqualToConstant: 38).isActive = true
+        on(b, .touchUpInside, action)
+        return b
+    }
+}
+
+/// Accent fill with a light top-to-bottom sheen, a thin darker border and a soft shadow; slightly darker when pressed.
+private final class PrimaryButton: UIButton {
+    static let accent = UIColor(red: 0x1f / 255.0, green: 0x29 / 255.0, blue: 0x37 / 255.0, alpha: 1)
+    static let pressed = UIColor(red: 0x18 / 255.0, green: 0x20 / 255.0, blue: 0x2b / 255.0, alpha: 1)
+    private let sheen = CAGradientLayer()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = Self.accent
+        layer.cornerRadius = 9
+        layer.borderWidth = 1
+        layer.borderColor = UIColor(white: 0, alpha: 0.28).cgColor
+        layer.shadowColor = UIColor(red: 16 / 255.0, green: 24 / 255.0, blue: 40 / 255.0, alpha: 1).cgColor
+        layer.shadowOpacity = 0.18
+        layer.shadowRadius = 3
+        layer.shadowOffset = CGSize(width: 0, height: 2)
+        sheen.colors = [UIColor(white: 1, alpha: 0.13).cgColor, UIColor(white: 1, alpha: 0).cgColor]
+        sheen.locations = [0, 0.55]
+        sheen.cornerRadius = 9
+        layer.insertSublayer(sheen, at: 0)
+    }
+
+    required init?(coder: NSCoder) { return nil }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        sheen.frame = bounds
+        layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: 9).cgPath
+    }
+
+    override var isHighlighted: Bool { didSet { backgroundColor = isHighlighted ? Self.pressed : Self.accent } }
 }
 #endif

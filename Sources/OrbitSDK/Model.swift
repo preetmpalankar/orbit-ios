@@ -54,7 +54,7 @@ public struct NoticeConfig: Codable, Sendable {
     }
 
     static let en = [
-        "acceptAll": "Accept all", "rejectAll": "Reject all", "choose": "Choose purposes", "save": "Save choices",
+        "acceptAll": "Accept all", "rejectAll": "Reject all", "choose": "Customise", "save": "Save choices",
         "alwaysOn": "Always on", "readNotice": "Read the full notice", "privacyCentre": "Privacy centre",
         "close": "Close", "privacyChoices": "Privacy choices", "language": "Language",
     ]
