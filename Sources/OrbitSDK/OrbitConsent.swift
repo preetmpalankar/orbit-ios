@@ -394,6 +394,12 @@ public final class OrbitConsent: @unchecked Sendable {
         if await post("app-report", data) == .done { store.set(scope + K.reported, report.versionName) }
     }
 
+    /// Cost insights add-on (OrbitNetwork): status and body, or nil before `Orbit.start` or on a network failure.
+    func postAppMetrics(_ body: Data) async -> (Int, Data)? {
+        guard !key.isEmpty, let u = url("app-metrics") else { return nil }
+        return try? await transport.exchange(method: "POST", url: u, body: body)
+    }
+
     enum K {
         static let pid = "orbit_pid", state = "orbit_consent", queue = "orbit_queue", config = "orbit_config"
         static let proof = "orbit_subject_proof"

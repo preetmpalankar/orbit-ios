@@ -6,10 +6,10 @@ consents. Swift Package, iOS 13+ (SwiftUI banner iOS 15+), no third-party depend
 
 ## Install
 
-Xcode → File → Add Package Dependencies → `https://github.com/preetmpalankar/orbit-ios` (version 1.0.4), or:
+Xcode → File → Add Package Dependencies → `https://github.com/preetmpalankar/orbit-ios` (version 1.1.0), or:
 
 ```swift
-.package(url: "https://github.com/preetmpalankar/orbit-ios", from: "1.0.4")
+.package(url: "https://github.com/preetmpalankar/orbit-ios", from: "1.1.0")
 // target: .product(name: "OrbitSDK", package: "orbit-ios")
 ```
 
@@ -124,11 +124,37 @@ SDKs are linked (checked with `NSClassFromString` on one class per vendor, for e
 usage keys (`NS…UsageDescription`) your Info.plist declares. No device ids, no user data. Pure-Swift SDK classes whose
 module name differs from the list may be missed.
 
+## Optional cost insights (your app's API calls)
+
+Off unless you add it, and it only observes (responses are never changed). Needs `Orbit.start` with your key, and
+cost insights turned on for the organisation in Orbit.
+
+```swift
+let session = OrbitNetwork.session(configuration: .default)                 // records every task
+let session = OrbitNetwork.session(configuration: .default, delegate: mine)  // your delegate still gets every callback
+
+// Or from your own URLSessionTaskDelegate:
+func urlSession(_ s: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+    OrbitNetwork.record(task: task, metrics: metrics)
+}
+
+// Optional: AI token numbers (OpenAI, Azure OpenAI, Anthropic, Gemini, Bedrock), non-streamed JSON up to 1 MB
+let (data, response) = try await session.data(for: request)
+OrbitNetwork.observe(response: response, data: data)
+```
+
+Per host + method + path (query dropped; numeric, UUID, long hex/base64-like and email segments become `{id}`) Orbit
+receives call counts by status class, failures, 429s, request/response body bytes, an 18-bucket latency histogram and,
+on AI provider hosts, the model name and token counts. Never URLs with queries, headers, bodies or user data. Sent to
+`c/v1/app-metrics` at most once a minute while the app makes calls, when it goes to the background, and on
+`OrbitNetwork.flush()`; at most 500 endpoints per window, dropped on failure. If Orbit answers 400/404 or
+`{"accepted": false}` (add-on off) it stops until the next launch.
+
 ## What is sent and stored
 
 Sent to Orbit (TLS only, `https://apidpdp-orbit.juricloud.co/api/v1` unless you pass `apiURL`) over an ephemeral
 `URLSession` (no cookies, no cache): the principal id, the language, the notice version and the choices. Headers:
-`X-Orbit-App` (bundle id) and `User-Agent: orbit-ios/1.0.4`. The key is never logged.
+`X-Orbit-App` (bundle id) and `User-Agent: orbit-ios/1.1.0`. The key is never logged.
 
 Stored in `Application Support/Orbit/orbit.json` (written atomically, file protection "until first unlock"): the
 principal id, `{v, at, choices}`, records not yet confirmed by the server, the last notice config, the chosen language
